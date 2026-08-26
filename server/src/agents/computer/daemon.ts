@@ -1568,9 +1568,14 @@ class AgentRunner {
     } catch { return null }
   }
 
-  private async snapshotUnread(token: string): Promise<{ seen: Map<string, string>; digest: string; hasReal: boolean; projectIds: string[] }> {
+  private async snapshotUnread(token: string): Promise<{ seen: Map<string, string>; digest: string; hasReal: boolean; priority: boolean; projectIds: string[] }> {
     const inbox = await runtimeGet<RuntimeInboxResponse>(this.cfg.serverUrl, '/inbox', token)
     const seen = new Map<string, string>()
+    let priority = false
+    const mentionsThisAgent = (body: string) => {
+      const text = body.toLocaleLowerCase()
+      return [`@${this.agent.id}`, `@${this.agent.name}`].some((mention) => text.includes(mention.toLocaleLowerCase()))
+    }
     // Unread grouped BY CONVERSATION (first-seen order), each with the header
     // (title + topic) the cloud agent's context also carries — so a BYOA agent
     // always sees what the group is FOR (its topic), not just the messages.
@@ -1592,6 +1597,9 @@ class AgentRunner {
       // engine (the cloud path special-cases these system rows the same way).
       const alarm = row.kind === 'system' && typeof row.body === 'string' ? this.parseAlarmPayload(row.body) : null
       if (row.kind !== 'system' || (alarm && (!alarm.assigneeId || alarm.assigneeId === this.agent.id))) hasReal = true
+      // A human's direct message or explicit @mention is an intentional request.
+      // Never make it wait behind an overloaded shared local triage model.
+      if (row.author_kind === 'human' && (row.conversation_kind === 'direct' || mentionsThisAgent(row.body ?? ''))) priority = true
       let convo = byConvo.get(row.conversation_id)
       if (!convo) {
         const head = conversationHeader({
@@ -1623,7 +1631,7 @@ class AgentRunner {
     const projectIds = uniqueProjectIds(
       (inbox?.rows ?? []).map((r) => (typeof r.project_id === 'string' ? r.project_id : null)),
     )
-    return { seen, digest: renderInboxDigest(byConvo), hasReal, projectIds }
+    return { seen, digest: renderInboxDigest(byConvo), hasReal, priority, projectIds }
   }
 
   /** Advance this agent's read cursor over the conversations it just saw, so a
@@ -2004,16 +2012,6 @@ class AgentRunner {
     try {
       do {
         this.pendingRerun = false
-        // Triage-trouble backoff: while triage is cooling down (after a rate-limit
-        // or a fail-open), skip the WHOLE turn — no triage call, no engine spawn —
-        // so we neither hammer a broken/throttled triage nor burn the big brain.
-        // The poll just no-ops until the window passes; unread messages are
-        // untouched and get triaged then.
-        if (Date.now() < this.triageBackoffUntil) {
-          const leftS = Math.round((this.triageBackoffUntil - Date.now()) / 1000)
-          console.log(`[computer] ${this.agent.id} skip (${reason}): triage backoff, ${leftS}s left`)
-          break
-        }
         // Big-brain rate-limit cooldown: the last attempt got throttled by the
         // provider. Skip this turn cleanly (no triage call either — even small
         // brain is wasted if we can't follow up with the big one). Unread is
@@ -2036,7 +2034,7 @@ class AgentRunner {
         // superset of what we may ack — a real task that lands during/after
         // triage keeps a higher id, stays out of `seen`, and so survives to
         // drive the coalesced rerun rather than being silently acked away.
-        const { seen, digest, hasReal, projectIds } = await this.snapshotUnread(token)
+        const { seen, digest, hasReal, priority, projectIds } = await this.snapshotUnread(token)
         // Which conversation should show "<agent> is typing…"? Prefer the one the
         // wake named, but fall back to the unread we just snapshotted, because a
         // wake often carries no conversation at all:
@@ -2069,7 +2067,16 @@ class AgentRunner {
           await this.maybeAgendaTurn(token)
           continue
         }
-        const triage = await this.inboxTriage(token)
+        // Ordinary group traffic still uses the local cost gate. Direct human
+        // messages and explicit @mentions bypass it: a shared Hermes provider
+        // can throttle triage, but must not turn an intentional request into a
+        // ten-minute silent backoff.
+        if (!priority && Date.now() < this.triageBackoffUntil) {
+          const leftS = Math.round((this.triageBackoffUntil - Date.now()) / 1000)
+          console.log(`[computer] ${this.agent.id} skip (${reason}): triage backoff, ${leftS}s left`)
+          break
+        }
+        const triage = priority ? null : await this.inboxTriage(token)
         const triageMs = Date.now() - turnStart // ensureToken + snapshot + triage
         // Triage was rate-limited → STOP. Do NOT retry, do NOT wake the big brain,
         // do NOT ack (the message is retried after the cooldown). Back off
@@ -2126,7 +2133,7 @@ class AgentRunner {
         // routing, one-of-us claimReply, mechanical direct-post, relay turn-claim —
         // was the divergence that broke chains and is GONE. Cost backstops remain:
         // the actionable gate above + the per-minute activation rate floor.
-        console.log(`[computer] ${this.agent.id} turn START (${reason}) — triage ${triageMs}ms, spawning ${this.adapter.id}${convo ? ` for ${convo}` : ''}`)
+        console.log(`[computer] ${this.agent.id} turn START (${reason}) — ${priority ? 'priority bypass' : `triage ${triageMs}ms`}, spawning ${this.adapter.id}${convo ? ` for ${convo}` : ''}`)
         await runtimeBest(this.cfg.serverUrl, '/status', token, { status: 'thinking' })
         // "<agent> is typing…" in the conversation that woke us, refreshed
         // while the engine works (BYOA runs can be long), cleared at the end.
