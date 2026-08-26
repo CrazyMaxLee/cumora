@@ -12,6 +12,22 @@ function extraArgs(): string[] {
   return (process.env.CUMORA_HERMES_ARGS ?? '').trim().split(/\s+/).filter(Boolean)
 }
 
+/** Reasoning tiers are deliberately model-specific: reserve expensive thinking
+ * for the roles that need it and keep high-frequency work responsive. */
+function reasoningForModel(model: string | null | undefined): string | null {
+  switch (model?.toLowerCase()) {
+    case 'gpt-5.6-luna': return 'low'
+    case 'gpt-5.6-terra': return 'medium'
+    case 'gpt-5.6-sol': return 'high'
+    case 'gpt-5.5': return 'medium'
+    case 'claude-sonnet-4-6': return 'medium'
+    case 'claude-opus-4-6-thinking': return 'high'
+    case 'gemini-3.7-flash-high': return 'low'
+    case 'gemini-pro-agent': return 'high'
+    default: return null
+  }
+}
+
 async function exists(path: string): Promise<boolean> {
   try { await access(path); return true } catch { return false }
 }
@@ -23,6 +39,8 @@ function invoke(prompt: string, cwd: string, env: NodeJS.ProcessEnv, signal: Abo
   const overrides = extraArgs()
   const args = ['-z', prompt, '--yolo', ...overrides]
   if (model && model.toLowerCase() !== 'local' && !overrides.includes('--model') && !overrides.includes('-m')) args.push('--model', model)
+  const reasoning = reasoningForModel(model)
+  if (reasoning && !overrides.includes('--reasoning')) args.push('--reasoning', reasoning)
   return new Promise((resolve) => {
     const child = spawn('hermes', args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] })
     const out: string[] = [], err: string[] = []

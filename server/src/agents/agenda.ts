@@ -503,7 +503,9 @@ Reply as strict JSON.`
       // which made every minute-level BYOA agenda check fail closed. Leave
       // enough room for reasoning plus the small structured verdict.
       max_output_tokens: 2000,
-      reasoning: { effort: 'minimal' },
+      // OpenAI-compatible providers used by the intranet relay do not accept
+      // the Responses API's `minimal` tier; `low` is the lowest common tier.
+      reasoning: { effort: 'low' },
     })
     const parsed = parseAgendaVerdict(r.output_text ?? '')
     if (!parsed) throw new Error('agenda classifier returned no recoverable verdict')
