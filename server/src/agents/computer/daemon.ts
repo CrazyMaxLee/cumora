@@ -344,6 +344,14 @@ interface RuntimeInboxResponse {
     body?: string
     kind?: string
     sequence?: number
+    attachment?: {
+      name?: string
+      url?: string
+      kind?: string
+      mime?: string
+      size?: number
+      key?: string
+    } | null
   }>
 }
 
@@ -1606,7 +1614,11 @@ class AgentRunner {
       // Keep the message id + convo id on each line (like the cloud agent's
       // context) so the engine can QUOTE the exact message: `cumora reply
       // <convo> '<body>' --quote <message_id>`.
-      convo.msgs.push(`  [${row.id}] ${row.conversation_id}  ${who}: ${body}`)
+      const a = row.attachment
+      const attachment = a?.name
+        ? ` [attachment: ${a.kind ?? 'file'} "${a.name}"${a.mime ? ` ${a.mime}` : ''}${a.url ? ` ${a.url}` : ''}]`
+        : ''
+      convo.msgs.push(`  [${row.id}] ${row.conversation_id}  ${who}: ${body}${attachment}`)
     }
     const projectIds = uniqueProjectIds(
       (inbox?.rows ?? []).map((r) => (typeof r.project_id === 'string' ? r.project_id : null)),
@@ -1721,7 +1733,9 @@ class AgentRunner {
         // Pre-loaded unread (fetched for you) — mirrors how the cloud agent gets
         // its inbox in the turn input, cutting the inbox/messages hops.
         ? `Your unread messages (ALREADY FETCHED — no need to re-run \`cumora inbox\` / \`cumora messages\` to re-read ` +
-          `these; but DO \`cumora glance\` before posting in a group, to catch anything posted while you compose):\n${inboxDigest}\n\n`
+          `these; but DO \`cumora glance\` before posting in a group, to catch anything posted while you compose). ` +
+          `If a line includes \`[attachment: … URL]\`, the URL is a trusted Cumora LAN download. Download it into your ` +
+          `workspace and read/extract it before claiming its contents are unavailable:\n${inboxDigest}\n\n`
         : `Run \`cumora inbox\`, then \`cumora messages <conversationId> --tail 30\`, to catch up.\n\n`) +
       (memoryDigest ? `Your memory index (global \`memory/MEMORY.md\` + current project, if any):\n${memoryDigest}\n\n` : ``) +
       (roster ? `Your team right now (trust over memory — current roster; use these ids for @mentions and \`cumora dm\`):\n${roster}\n` : ``)
