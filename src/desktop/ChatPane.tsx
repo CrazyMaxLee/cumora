@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Virtuoso, type VirtuosoHandle } from 'react-virtuoso'
 import { useApp } from '@/stores/app'
-import { EMPTY_DRAFT, type ComposerDraft } from '@/stores/composerDrafts'
 import { useMe } from '@/stores/auth'
 import { useConversations } from '@/stores/conversations'
 import { useParticipants } from '@/stores/participants'
@@ -458,11 +457,13 @@ function EmojiPopover({ onPick, onClose }: { onPick: (e: string) => void; onClos
   )
 }
 
-/** The draft shape is owned by the store — both shells and the persistence
- *  layer have to agree on it, so it can't be redeclared here. */
-type ComposerDraftState = ComposerDraft
+type ComposerDraftState = {
+  text: string
+  attachments: ApiAttachment[]
+}
 
-const EMPTY_COMPOSER_DRAFT: ComposerDraftState = EMPTY_DRAFT
+const EMPTY_COMPOSER_DRAFT: ComposerDraftState = { text: '', attachments: [] }
+const MAX_COMPOSER_ATTACHMENTS = 5
 
 function resolveDraftText(next: string | ((prev: string) => string), prev: string) {
   return typeof next === 'function' ? next(prev) : next
@@ -565,13 +566,7 @@ export function Composer({
   // Draft scope key — distinct namespace for thread mode so swapping between
   // the main composer and a thread drawer doesn't share text.
   const scopeKey = isThread ? `${convoId}::thread::${threadRootId}` : convoId
-  // Drafts live in the app store, not here. DesktopApp mounts views
-  // conditionally (`{view === 'conversations' && <ConversationsLayout />}`), so
-  // switching to Boards or Me unmounts this entire pane — component state
-  // would take the user's half-typed message with it. The store also mirrors
-  // to localStorage, so a reload doesn't lose it either.
-  const draftsByScope = useApp((s) => s.composerDrafts)
-  const updateDraftInStore = useApp((s) => s.updateComposerDraft)
+  const [draftsByScope, setDraftsByScope] = useState<Record<string, ComposerDraftState>>({})
   const [uploadingByScope, setUploadingByScope] = useState<Record<string, boolean>>({})
   const [uploadErrorsByScope, setUploadErrorsByScope] = useState<Record<string, string>>({})
   const editorRef = useRef<RichInputHandle>(null)
@@ -586,19 +581,27 @@ export function Composer({
 
   const currentDraft = draftsByScope[scopeKey] ?? EMPTY_COMPOSER_DRAFT
   const draft = currentDraft.text
-  const attachment = currentDraft.attachment
+  const attachments = currentDraft.attachments
   const uploading = Boolean(uploadingByScope[scopeKey])
   const uploadError = uploadErrorsByScope[scopeKey] ?? null
 
-  // Same signature as before; the empty-draft deletion and the
-  // nothing-changed short-circuit now live in the store so both shells share
-  // one definition of what a draft is.
   const updateComposerDraft = useCallback((
     targetScope: string,
     updater: (current: ComposerDraftState) => ComposerDraftState,
   ) => {
-    updateDraftInStore(targetScope, updater)
-  }, [updateDraftInStore])
+    setDraftsByScope((prev) => {
+      const current = prev[targetScope] ?? EMPTY_COMPOSER_DRAFT
+      const next = updater(current)
+      if (next.text === current.text && next.attachments === current.attachments) return prev
+      if (next.text === '' && next.attachments.length === 0) {
+        if (!prev[targetScope]) return prev
+        const copy = { ...prev }
+        delete copy[targetScope]
+        return copy
+      }
+      return { ...prev, [targetScope]: next }
+    })
+  }, [])
 
   const setDraft = useCallback((nextText: string | ((prev: string) => string)) => {
     updateComposerDraft(scopeKey, (current) => ({
@@ -607,16 +610,13 @@ export function Composer({
     }))
   }, [scopeKey, updateComposerDraft])
 
-  const setAttachmentForScope = useCallback((targetScope: string, nextAttachment: ApiAttachment | null) => {
-    updateComposerDraft(targetScope, (current) => ({
-      ...current,
-      attachment: nextAttachment,
-    }))
+  const addAttachmentForScope = useCallback((targetScope: string, attachment: ApiAttachment) => {
+    updateComposerDraft(targetScope, (current) => ({ ...current, attachments: [...current.attachments, attachment] }))
   }, [updateComposerDraft])
 
-  const setAttachment = useCallback((nextAttachment: ApiAttachment | null) => {
-    setAttachmentForScope(scopeKey, nextAttachment)
-  }, [scopeKey, setAttachmentForScope])
+  const removeAttachment = useCallback((index: number) => {
+    updateComposerDraft(scopeKey, (current) => ({ ...current, attachments: current.attachments.filter((_, i) => i !== index) }))
+  }, [scopeKey, updateComposerDraft])
 
   const clearComposerDraft = useCallback(() => {
     updateComposerDraft(scopeKey, () => EMPTY_COMPOSER_DRAFT)
@@ -755,7 +755,7 @@ export function Composer({
     setUploadErrorForScope(targetScope, null)
     try {
       const a = await api.uploadFile(file)
-      setAttachmentForScope(targetScope, a)
+      addAttachmentForScope(targetScope, a)
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       console.warn('[upload] failed', msg)
@@ -769,9 +769,11 @@ export function Composer({
   }
 
   const onPickFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const f = e.target.files?.[0]
+    const files = Array.from(e.target.files ?? [])
     e.target.value = ''
-    if (f) await upload(f)
+    const room = MAX_COMPOSER_ATTACHMENTS - attachments.length
+    if (files.length > room) setUploadErrorForScope(scopeKey, `最多可附加 ${MAX_COMPOSER_ATTACHMENTS} 个文件`)
+    for (const file of files.slice(0, Math.max(0, room))) await upload(file)
   }
 
   const onPaste = async (e: React.ClipboardEvent<HTMLDivElement>) => {
@@ -793,8 +795,10 @@ export function Composer({
 
   const onDrop = async (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault()
-    const f = e.dataTransfer.files?.[0]
-    if (f) await upload(f)
+    const files = Array.from(e.dataTransfer.files ?? [])
+    const room = MAX_COMPOSER_ATTACHMENTS - attachments.length
+    if (files.length > room) setUploadErrorForScope(scopeKey, `最多可附加 ${MAX_COMPOSER_ATTACHMENTS} 个文件`)
+    for (const file of files.slice(0, Math.max(0, room))) await upload(file)
   }
 
   /** Insert raw text at the current caret. Skype shortcodes get a
@@ -897,9 +901,17 @@ export function Composer({
       openPollComposer()
       return
     }
-    if (!v && !attachment) return
+    if (!v && attachments.length === 0) return
     finalizeTyping()
-    sendUserMessage(convoId, v, attachment, replyingToId ?? null)
+    // The persisted message contract currently holds one attachment. Send a
+    // selected batch as ordered messages so every file is rendered and reaches
+    // the agent inbox in the same user action without dropping compatibility.
+    void (async () => {
+      if (attachments.length === 0) await sendUserMessage(convoId, v, null, replyingToId ?? null)
+      else for (const [index, attachment] of attachments.entries()) {
+        await sendUserMessage(convoId, index === 0 ? v : '', attachment, index === 0 ? replyingToId ?? null : null)
+      }
+    })()
     clearComposerDraft()
     editorRef.current?.setValue('')
     if (!isThread) setReplyingTo(convoId, null)
@@ -991,7 +1003,7 @@ export function Composer({
     requestAnimationFrame(() => editorRef.current?.focus())
   }, [scopeKey])
 
-  const canSend = (draft.trim().length > 0 || attachment !== null) && !uploading
+  const canSend = (draft.trim().length > 0 || attachments.length > 0) && !uploading
 
   return (
     <div className={isThread ? '' : 'px-[22px] pt-1.5 pb-[18px]'}
@@ -1020,26 +1032,19 @@ export function Composer({
         isThread ? 'bg-paper' : 'bg-cloud',
       )}
         style={{ border: '1.5px solid var(--ink-100)' }}>
-        {attachment && (
-          <div className="mb-2 inline-flex items-center gap-2.5 py-1.5 px-2 bg-sky2-50 border border-sky2-100 rounded-lg max-w-full">
-            {attachment.kind === 'img' ? (
-              <img src={attachment.url} alt={attachment.name}
-                className="w-10 h-10 object-cover rounded-md" />
-            ) : (
-              <div className="w-10 h-10 rounded-md grid place-items-center shrink-0"
-                style={{ background: 'linear-gradient(135deg, #2A2A35, #1A1A22)' }}>
-                <IClip className="w-4 h-4 text-white/85" strokeWidth={1.8} />
+        {attachments.length > 0 && (
+          <div className="mb-2 flex flex-wrap gap-1.5">
+            {attachments.map((attachment, index) => (
+              <div key={`${attachment.key ?? attachment.url}-${index}`} className="inline-flex items-center gap-2 py-1.5 px-2 bg-sky2-50 border border-sky2-100 rounded-lg max-w-full">
+                {attachment.kind === 'img' ? <img src={attachment.url} alt={attachment.name} className="w-8 h-8 object-cover rounded-md" /> : (
+                  <div className="w-8 h-8 rounded-md grid place-items-center shrink-0" style={{ background: 'linear-gradient(135deg, #2A2A35, #1A1A22)' }}>
+                    <IClip className="w-3.5 h-3.5 text-white/85" strokeWidth={1.8} />
+                  </div>
+                )}
+                <div className="min-w-0"><div className="text-[12px] font-semibold text-ink-700 truncate max-w-[220px]">{attachment.name}</div><div className="text-[10.5px] text-ink-500">{attachment.size ? `${Math.round(attachment.size / 1024)}KB` : attachment.kind}</div></div>
+                <button onClick={() => removeAttachment(index)} className="w-6 h-6 rounded-md grid place-items-center text-ink-500 hover:bg-cloud hover:text-ink-900 transition shrink-0" aria-label={t('chat.removeAttachment')}>×</button>
               </div>
-            )}
-            <div className="min-w-0">
-              <div className="text-[12px] font-semibold text-ink-700 truncate max-w-[260px]">{attachment.name}</div>
-              <div className="text-[10.5px] text-ink-500 truncate">{attachment.mime ?? attachment.kind}{attachment.size ? ` · ${Math.round(attachment.size / 1024)}KB` : ''}</div>
-            </div>
-            <button
-              onClick={() => setAttachment(null)}
-              className="ml-1 w-6 h-6 rounded-md grid place-items-center text-ink-500 hover:bg-cloud hover:text-ink-900 transition shrink-0"
-              aria-label={t('chat.removeAttachment')}
-            >×</button>
+            ))}
           </div>
         )}
         {uploading && (
@@ -1213,6 +1218,7 @@ export function Composer({
           <input
             ref={fileRef}
             type="file"
+            multiple
             // No `accept` — let the user pick anything; the server enforces
             // the mime whitelist. Browser-side accept is only a hint anyway
             // (you can still pick any file via drag-drop), so we lean on
