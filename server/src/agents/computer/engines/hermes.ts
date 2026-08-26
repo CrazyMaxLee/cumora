@@ -22,7 +22,7 @@ function reasoningForModel(model: string | null | undefined): string | null {
     case 'gpt-5.5': return 'medium'
     case 'claude-sonnet-4-6': return 'medium'
     case 'claude-opus-4-6-thinking': return 'high'
-    case 'gemini-3.7-flash-high': return 'low'
+    case 'gemini-3.7-flash-high': return 'high'
     case 'gemini-pro-agent': return 'high'
     default: return null
   }
