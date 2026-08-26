@@ -76,19 +76,21 @@ export function DesktopApp() {
     if (view === 'observability' && devtoolsLoaded && !devtoolsEnabled) setView('conversations')
   }, [devtoolsEnabled, devtoolsLoaded, setView, view])
 
-  // The browser is a supported intranet client too: keep the chat shell
-  // edge-to-edge rather than presenting it as a floating desktop-app card.
+  // The browser is a supported intranet client too: fill the viewport, while
+  // preserving the translucent, softly layered visual treatment of the former
+  // browser window rather than flattening the interface to a white canvas.
   const wrap = {
     width: '100vw',
     height: '100vh',
     margin: 0,
     borderRadius: 0,
-    boxShadow: 'none',
+    background: 'rgb(var(--cloud-rgb) / 0.90)',
+    boxShadow: 'inset 0 1px 0 rgb(255 255 255 / 0.88), inset 0 0 0 1px rgb(0 80 140 / 0.05)',
   }
 
   return (
     <div
-      className="relative z-10 bg-cloud overflow-hidden grid grid-rows-[44px_1fr]"
+      className="relative z-10 overflow-hidden grid grid-rows-[44px_1fr] backdrop-blur-xl"
       style={wrap}
     >
       <TitleBar />
