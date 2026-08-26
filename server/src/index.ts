@@ -34,10 +34,12 @@ import { startTrialSweepWorker } from './trial-sweep.js'
 import { seedAdmins } from './admin.js'
 import { notifyAlert } from './alerting.js'
 import { startShippingMaintenance } from './shipping-maintenance.js'
+import { ensureLocalAdmin } from './local-auth.js'
 
 async function main() {
   await ensureSchemaWithBootRetry()
   await seedIfEmpty()
+  await ensureLocalAdmin()
   // Promote CUMORA_ADMIN_EMAILS members to is_admin on every boot —
   // idempotent, only flips FALSE→TRUE. Demotion goes through the panel.
   await seedAdmins()
