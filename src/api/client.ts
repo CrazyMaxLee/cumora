@@ -769,6 +769,10 @@ export const api = {
     const qs = params.toString()
     return `${API}/auth/start/${provider}${qs ? `?${qs}` : ''}`
   },
+  authLocalLogin: (email: string, password: string) =>
+    http<{ token: string; user: { id: string; email: string; displayName: string }; companyId: string | null }>('/auth/local', {
+      method: 'POST', body: JSON.stringify({ email, password }),
+    }),
   authLogout: () =>
     http<{ ok: boolean }>('/auth/logout', { method: 'POST' }),
   /** Permanently delete the signed-in user's account. Soft-deletes

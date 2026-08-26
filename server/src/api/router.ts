@@ -14,8 +14,9 @@ import { notifyMessage, computeMessageRecipients } from '../push.js'
 import { randomUUID, randomBytes, createHash, timingSafeEqual } from 'node:crypto'
 import {
   deleteSession, authMiddleware, type AuthedRequest,
-  audit, createWsTicket, gravatarUrlForEmail,
+  audit, createSession, createWsTicket, gravatarUrlForEmail,
 } from '../auth.js'
+import { authenticateLocalAdmin, localAdminEnabled } from '../local-auth.js'
 import { joinAllHands, onboardStarterAgents, seedMemberDms } from '../onboardCompany.js'
 import {
   type Provider, providerEnabled, createState, consumeState,
@@ -751,6 +752,27 @@ api.post('/auth/apple/native', safe(async (req, res) => {
     console.warn('[auth] apple native sign-in failed:', msg)
     res.status(400).json({ error: msg })
   }
+}))
+
+/** Intranet-only bootstrap login. Enabled only when both CUMORA_LOCAL_ADMIN_*
+ * credentials are present in the server environment; there is no registration
+ * endpoint and no generic password account surface. */
+api.post('/auth/local', safe(async (req, res) => {
+  if (!localAdminEnabled()) { res.status(404).json({ error: 'local login disabled' }); return }
+  const body = (req.body ?? {}) as { email?: unknown; password?: unknown }
+  const email = typeof body.email === 'string' ? body.email : ''
+  const password = typeof body.password === 'string' ? body.password : ''
+  const ip = req.socket.remoteAddress ?? null
+  const ua = (req.headers['user-agent'] as string | undefined) ?? null
+  const user = await authenticateLocalAdmin(email, password)
+  if (!user) {
+    await audit({ kind: 'local_login_failed', ip, userAgent: ua })
+    res.status(401).json({ error: 'invalid email or password' })
+    return
+  }
+  const { token } = await createSession(user.id, { ip: ip ?? undefined, ua })
+  await audit({ kind: 'local_login', userId: user.id, companyId: user.companyId, ip, userAgent: ua })
+  res.json({ token, user: { id: user.id, email: user.email, displayName: user.displayName }, companyId: user.companyId })
 }))
 
 api.post('/auth/logout', safe(async (req, res) => {

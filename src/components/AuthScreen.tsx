@@ -33,9 +33,11 @@ const PRESET_LABEL_KEY: Record<string, MessageKey> = {
 
 export function AuthScreen() {
   const t = useT()
-  const [busy, setBusy] = useState<'google' | 'github' | 'apple' | null>(null)
+  const [busy, setBusy] = useState<'google' | 'github' | 'apple' | 'local' | null>(null)
   const [err, setErr] = useState<string | null>(null)
   const [picker, setPicker] = useState(false)
+  const [localEmail, setLocalEmail] = useState('')
+  const [localPassword, setLocalPassword] = useState('')
 
   // AuthGate strips a successful fragment after consuming it. A failure
   // fragment looks like `#token=&companyId=&error=...` — surface that
@@ -89,6 +91,18 @@ export function AuthScreen() {
       } else {
         setErr(msg)
       }
+      setBusy(null)
+    }
+  }
+
+  async function loginLocal() {
+    setBusy('local'); setErr(null)
+    try {
+      const r = await api.authLocalLogin(localEmail, localPassword)
+      useAuth.getState().setSession(r.token, { id: r.user.id, email: r.user.email, name: r.user.displayName }, r.companyId)
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : 'local sign-in failed')
+    } finally {
       setBusy(null)
     }
   }
@@ -205,6 +219,33 @@ export function AuthScreen() {
               {busy === 'apple' ? t('auth.signingIn') : t('auth.continueWithApple')}
             </button>
           )}
+          <div className="border-t border-ink-100 pt-4 space-y-2">
+            <input
+              type="email"
+              value={localEmail}
+              onChange={(e) => setLocalEmail(e.target.value)}
+              placeholder="Local admin email"
+              autoComplete="username"
+              className="h-10 w-full rounded-[10px] border border-ink-200 px-3 text-[14px] text-ink-800 outline-none focus:border-ink-500"
+            />
+            <input
+              type="password"
+              value={localPassword}
+              onChange={(e) => setLocalPassword(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') void loginLocal() }}
+              placeholder="Local admin password"
+              autoComplete="current-password"
+              className="h-10 w-full rounded-[10px] border border-ink-200 px-3 text-[14px] text-ink-800 outline-none focus:border-ink-500"
+            />
+            <button
+              type="button"
+              onClick={() => void loginLocal()}
+              disabled={busy !== null || !localEmail || !localPassword}
+              className="h-11 w-full rounded-[10px] bg-ink-900 hover:bg-ink-800 text-white transition-colors text-[14px] disabled:opacity-60"
+            >
+              {busy === 'local' ? 'Signing in…' : 'Sign in locally'}
+            </button>
+          </div>
           <button
             type="button"
             onClick={() => go('google')}

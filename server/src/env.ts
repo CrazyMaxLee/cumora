@@ -343,6 +343,10 @@ export const env = {
    */
   ADMIN_EMAILS: (process.env.CUMORA_ADMIN_EMAILS ?? '')
     .split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
+  /** Opt-in credentials for the single intranet bootstrap administrator. */
+  LOCAL_ADMIN_EMAIL: process.env.CUMORA_LOCAL_ADMIN_EMAIL ?? '',
+  LOCAL_ADMIN_PASSWORD: process.env.CUMORA_LOCAL_ADMIN_PASSWORD ?? '',
+  LOCAL_ADMIN_DISPLAY_NAME: process.env.CUMORA_LOCAL_ADMIN_DISPLAY_NAME ?? '',
   /**
    * Real-email feature. When all three core vars are set, agents can send
    * mail (Resend) and receive mail (Cloudflare Email Worker → /webhooks/
