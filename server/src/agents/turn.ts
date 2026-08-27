@@ -690,6 +690,11 @@ const MAX_TEXT_ATTACHMENT_BYTES = 50_000  // 50 KB per file
 const TEXT_LIKE_MIMES = new Set([
   'application/json', 'application/x-yaml', 'application/x-toml',
 ])
+const EXTRACTABLE_DOCUMENT_MIMES = new Set([
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+])
 
 /** Return a short fence language label for a mime, used purely as a hint
  *  for syntax highlighting on the agent's side. */
@@ -714,31 +719,63 @@ interface TextExcerpt { lang: string; text: string; truncated: boolean }
 async function readTextAttachment(att: InboxAttachment): Promise<TextExcerpt | null> {
   const mime = (att.mime ?? '').toLowerCase()
   const looksTextual = mime.startsWith('text/') || TEXT_LIKE_MIMES.has(mime)
-  if (!looksTextual) return null
+  const extractableDocument = EXTRACTABLE_DOCUMENT_MIMES.has(mime)
+  if (!looksTextual && !extractableDocument) return null
 
   const source = await trustedAttachmentSource(att)
   if (!source) return null
   let buf: Buffer | null = null
+  let localPath: string | null = null
   if (source.mode === 'local') {
-    // Local-mode file — read straight from disk to avoid a needless HTTP hop.
-    // The helper resolves physical paths so an in-root symlink cannot escape.
-    const { UPLOAD_DIR } = await import('../storage.js')
-    buf = await readLocalMessageAttachment(UPLOAD_DIR, source.key)
-  } else {
-    // R2 URL was minted from the validated key above. Reject redirects so a
-    // compromised/misconfigured storage edge cannot pivot to a private host.
-    if (!/^https?:\/\//.test(source.url)) return null
+    // Resolve physical paths before handing a document to external tools, so
+    // a symlink inside uploads cannot escape the upload root.
     try {
-      const r = await fetch(source.url, {
-        signal: AbortSignal.timeout(5000),
-        redirect: 'error',
-      })
+      const { realpath } = await import('node:fs/promises')
+      const { resolve, sep } = await import('node:path')
+      const { UPLOAD_DIR } = await import('../storage.js')
+      const root = await realpath(UPLOAD_DIR)
+      const physical = await realpath(resolve(root, source.key))
+      if (!physical.startsWith(`${root}${sep}`)) return null
+      localPath = physical
+      if (looksTextual) buf = await readLocalMessageAttachment(UPLOAD_DIR, source.key)
+    } catch {
+      return null
+    }
+  } else {
+    // Binary document extraction is local-only; R2 text remains supported.
+    if (!looksTextual || !/^https?:\/\//.test(source.url)) return null
+    try {
+      const r = await fetch(source.url, { signal: AbortSignal.timeout(5000), redirect: 'error' })
       if (!r.ok) return null
       buf = Buffer.from(await r.arrayBuffer())
     } catch {
       return null
     }
   }
+
+  if (extractableDocument && localPath) {
+    try {
+      const { execFile } = await import('node:child_process')
+      const { promisify } = await import('node:util')
+      const run = promisify(execFile)
+      let text = ''
+      if (mime === 'application/pdf') {
+        text = (await run('pdftotext', [localPath, '-'], { timeout: 15_000, maxBuffer: MAX_TEXT_ATTACHMENT_BYTES * 2 })).stdout
+      } else {
+        const entries = mime.includes('wordprocessingml')
+          ? ['word/document.xml']
+          : (await run('unzip', ['-Z1', localPath], { timeout: 10_000, maxBuffer: 1_000_000 })).stdout
+              .split('\n').filter((x) => /^ppt\/slides\/slide\d+\.xml$/.test(x)).sort()
+        const xml = (await run('unzip', ['-p', localPath, ...entries], { timeout: 15_000, maxBuffer: MAX_TEXT_ATTACHMENT_BYTES * 2 })).stdout
+        text = xml.replace(/<a:br\s*\/?>/g, '\n').replace(/<\/w:p>|<\/a:p>/g, '\n').replace(/<[^>]+>/g, ' ').replace(/\s+\n/g, '\n').replace(/[ \t]{2,}/g, ' ')
+      }
+      const truncated = Buffer.byteLength(text, 'utf8') > MAX_TEXT_ATTACHMENT_BYTES
+      return { lang: 'text', text: Buffer.from(text).subarray(0, MAX_TEXT_ATTACHMENT_BYTES).toString('utf8'), truncated }
+    } catch {
+      return null
+    }
+  }
+
   if (!buf) return null
   const truncated = buf.length > MAX_TEXT_ATTACHMENT_BYTES
   const sliced = truncated ? buf.subarray(0, MAX_TEXT_ATTACHMENT_BYTES) : buf
