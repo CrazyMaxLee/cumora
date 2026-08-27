@@ -1115,6 +1115,9 @@ function createWindow() {
     minHeight: isDev ? 480 : 600,
     show: false,
     backgroundColor: '#E6F3FB',
+    // Windows/Linux: keep the native window chrome but hide the classic
+    // application menu, matching a focused IM-style client.
+    autoHideMenuBar: process.platform !== 'darwin',
     icon: ICON_PATH,
     titleBarStyle: process.platform === 'darwin' ? 'hidden' : 'default',
     trafficLightPosition: { x: 16, y: 15 },
